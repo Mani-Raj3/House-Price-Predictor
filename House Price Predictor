@@ -1,0 +1,549 @@
+import React, { useState, useEffect } from 'react';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ScatterChart, Scatter, BarChart, Bar, ResponsiveContainer } from 'recharts';
+import { Home, TrendingUp, Calculator, BarChart3, Settings, Info, Zap, Target } from 'lucide-react';
+import * as tf from 'tensorflow';
+
+const HousePricePrediction = () => {
+  const [activeTab, setActiveTab] = useState('predict');
+  const [model, setModel] = useState(null);
+  const [isTraining, setIsTraining] = useState(false);
+  const [trainingProgress, setTrainingProgress] = useState(0);
+  const [modelAccuracy, setModelAccuracy] = useState(null);
+  const [predictionResult, setPredictionResult] = useState(null);
+  
+  // Sample data for demonstration
+  const [housingData] = useState([
+    { size: 1200, bedrooms: 2, bathrooms: 1, age: 15, location_score: 7, price: 250000 },
+    { size: 1500, bedrooms: 3, bathrooms: 2, age: 10, location_score: 8, price: 320000 },
+    { size: 1800, bedrooms: 3, bathrooms: 2, age: 5, location_score: 9, price: 450000 },
+    { size: 2200, bedrooms: 4, bathrooms: 3, age: 8, location_score: 8, price: 520000 },
+    { size: 2500, bedrooms: 4, bathrooms: 3, age: 3, location_score: 9, price: 680000 },
+    { size: 1000, bedrooms: 2, bathrooms: 1, age: 25, location_score: 6, price: 180000 },
+    { size: 1600, bedrooms: 3, bathrooms: 2, age: 12, location_score: 7, price: 350000 },
+    { size: 2000, bedrooms: 4, bathrooms: 2, age: 6, location_score: 8, price: 480000 },
+    { size: 2800, bedrooms: 5, bathrooms: 4, age: 2, location_score: 9, price: 750000 },
+    { size: 1300, bedrooms: 2, bathrooms: 1, age: 20, location_score: 6, price: 220000 },
+  ]);
+
+  const [formData, setFormData] = useState({
+    size: 1500,
+    bedrooms: 3,
+    bathrooms: 2,
+    age: 10,
+    location_score: 8
+  });
+
+  // Normalize data for training
+  const normalizeData = (data) => {
+    const features = data.map(d => [d.size, d.bedrooms, d.bathrooms, d.age, d.location_score]);
+    const targets = data.map(d => d.price);
+    
+    // Simple normalization
+    const maxValues = features[0].map((_, i) => Math.max(...features.map(f => f[i])));
+    const minValues = features[0].map((_, i) => Math.min(...features.map(f => f[i])));
+    
+    const normalizedFeatures = features.map(f => 
+      f.map((val, i) => (val - minValues[i]) / (maxValues[i] - minValues[i]))
+    );
+    
+    const maxPrice = Math.max(...targets);
+    const minPrice = Math.min(...targets);
+    const normalizedTargets = targets.map(t => (t - minPrice) / (maxPrice - minPrice));
+    
+    return {
+      features: normalizedFeatures,
+      targets: normalizedTargets,
+      maxValues,
+      minValues,
+      maxPrice,
+      minPrice
+    };
+  };
+
+  // Create and train model
+  const trainModel = async () => {
+    setIsTraining(true);
+    setTrainingProgress(0);
+    
+    try {
+      const { features, targets, maxValues, minValues, maxPrice, minPrice } = normalizeData(housingData);
+      
+      // Create model
+      const newModel = tf.sequential({
+        layers: [
+          tf.layers.dense({ inputShape: [5], units: 64, activation: 'relu' }),
+          tf.layers.dropout({ rate: 0.2 }),
+          tf.layers.dense({ units: 32, activation: 'relu' }),
+          tf.layers.dropout({ rate: 0.2 }),
+          tf.layers.dense({ units: 16, activation: 'relu' }),
+          tf.layers.dense({ units: 1, activation: 'sigmoid' })
+        ]
+      });
+
+      newModel.compile({
+        optimizer: tf.train.adam(0.001),
+        loss: 'meanSquaredError',
+        metrics: ['mae']
+      });
+
+      const xs = tf.tensor2d(features);
+      const ys = tf.tensor1d(targets);
+
+      // Train with progress tracking
+      const history = await newModel.fit(xs, ys, {
+        epochs: 100,
+        batchSize: 32,
+        validationSplit: 0.2,
+        callbacks: {
+          onEpochEnd: (epoch, logs) => {
+            setTrainingProgress((epoch + 1) / 100 * 100);
+          }
+        }
+      });
+
+      // Store normalization parameters with model
+      newModel.normalizationParams = {
+        maxValues, minValues, maxPrice, minPrice
+      };
+
+      setModel(newModel);
+      setModelAccuracy(1 - history.history.loss[history.history.loss.length - 1]);
+      
+      xs.dispose();
+      ys.dispose();
+      
+    } catch (error) {
+      console.error('Training failed:', error);
+    }
+    
+    setIsTraining(false);
+  };
+
+  // Make prediction
+  const predictPrice = () => {
+    if (!model) {
+      alert('Please train the model first!');
+      return;
+    }
+
+    try {
+      const { maxValues, minValues, maxPrice, minPrice } = model.normalizationParams;
+      
+      // Normalize input
+      const features = [formData.size, formData.bedrooms, formData.bathrooms, formData.age, formData.location_score];
+      const normalizedFeatures = features.map((val, i) => 
+        (val - minValues[i]) / (maxValues[i] - minValues[i])
+      );
+
+      const prediction = model.predict(tf.tensor2d([normalizedFeatures]));
+      const normalizedResult = prediction.dataSync()[0];
+      
+      // Denormalize result
+      const actualPrice = normalizedResult * (maxPrice - minPrice) + minPrice;
+      
+      setPredictionResult(Math.round(actualPrice));
+      prediction.dispose();
+      
+    } catch (error) {
+      console.error('Prediction failed:', error);
+    }
+  };
+
+  const handleInputChange = (field, value) => {
+    setFormData({ ...formData, [field]: parseFloat(value) });
+  };
+
+  const chartData = housingData.map((item, index) => ({
+    ...item,
+    index: index + 1
+  }));
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-blue-900 via-purple-900 to-indigo-900">
+      {/* Header */}
+      <div className="bg-black/20 backdrop-blur-lg border-b border-white/10">
+        <div className="max-w-7xl mx-auto px-6 py-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center space-x-3">
+              <div className="p-2 bg-gradient-to-r from-blue-500 to-purple-500 rounded-lg">
+                <Home className="w-6 h-6 text-white" />
+              </div>
+              <div>
+                <h1 className="text-2xl font-bold text-white">AI House Price Predictor</h1>
+                <p className="text-blue-200">Machine Learning Powered Real Estate Valuation</p>
+              </div>
+            </div>
+            <div className="flex items-center space-x-4">
+              {model && (
+                <div className="text-right">
+                  <p className="text-sm text-green-300">Model Trained</p>
+                  <p className="text-xs text-blue-200">
+                    Accuracy: {modelAccuracy ? (modelAccuracy * 100).toFixed(1) + '%' : 'N/A'}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Navigation */}
+      <div className="max-w-7xl mx-auto px-6 py-6">
+        <div className="flex space-x-1 bg-black/20 backdrop-blur-lg rounded-xl p-1 mb-8">
+          {[
+            { id: 'predict', label: 'Predict Price', icon: Calculator },
+            { id: 'train', label: 'Train Model', icon: Zap },
+            { id: 'analytics', label: 'Data Analytics', icon: BarChart3 },
+            { id: 'about', label: 'About', icon: Info }
+          ].map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              onClick={() => setActiveTab(id)}
+              className={`flex-1 flex items-center justify-center space-x-2 py-3 px-4 rounded-lg transition-all duration-300 ${
+                activeTab === id 
+                  ? 'bg-gradient-to-r from-blue-500 to-purple-500 text-white shadow-lg' 
+                  : 'text-blue-200 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span className="font-medium">{label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Content */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+          {/* Main Content */}
+          <div className="lg:col-span-2">
+            {activeTab === 'predict' && (
+              <div className="bg-black/20 backdrop-blur-lg rounded-2xl border border-white/10 p-8">
+                <div className="flex items-center space-x-3 mb-6">
+                  <Target className="w-6 h-6 text-blue-400" />
+                  <h2 className="text-2xl font-bold text-white">Price Prediction</h2>
+                </div>
+                
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+                  <div>
+                    <label className="block text-blue-200 text-sm font-medium mb-2">
+                      House Size (sq ft)
+                    </label>
+                    <input
+                      type="range"
+                      min="800"
+                      max="3000"
+                      value={formData.size}
+                      onChange={(e) => handleInputChange('size', e.target.value)}
+                      className="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer"
+                    />
+                    <div className="flex justify-between text-xs text-gray-400 mt-1">
+                      <span>800</span>
+                      <span className="text-white font-medium">{formData.size} sq ft</span>
+                      <span>3000</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-blue-200 text-sm font-medium mb-2">
+                      Bedrooms
+                    </label>
+                    <input
+                      type="range"
+                      min="1"
+                      max="6"
+                      value={formData.bedrooms}
+                      onChange={(e) => handleInputChange('bedrooms', e.target.value)}
+                      className="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer"
+                    />
+                    <div className="flex justify-between text-xs text-gray-400 mt-1">
+                      <span>1</span>
+                      <span className="text-white font-medium">{formData.bedrooms}</span>
+                      <span>6</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-blue-200 text-sm font-medium mb-2">
+                      Bathrooms
+                    </label>
+                    <input
+                      type="range"
+                      min="1"
+                      max="5"
+                      value={formData.bathrooms}
+                      onChange={(e) => handleInputChange('bathrooms', e.target.value)}
+                      className="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer"
+                    />
+                    <div className="flex justify-between text-xs text-gray-400 mt-1">
+                      <span>1</span>
+                      <span className="text-white font-medium">{formData.bathrooms}</span>
+                      <span>5</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-blue-200 text-sm font-medium mb-2">
+                      House Age (years)
+                    </label>
+                    <input
+                      type="range"
+                      min="0"
+                      max="50"
+                      value={formData.age}
+                      onChange={(e) => handleInputChange('age', e.target.value)}
+                      className="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer"
+                    />
+                    <div className="flex justify-between text-xs text-gray-400 mt-1">
+                      <span>New</span>
+                      <span className="text-white font-medium">{formData.age} years</span>
+                      <span>50+</span>
+                    </div>
+                  </div>
+
+                  <div className="md:col-span-2">
+                    <label className="block text-blue-200 text-sm font-medium mb-2">
+                      Location Score (1-10)
+                    </label>
+                    <input
+                      type="range"
+                      min="1"
+                      max="10"
+                      value={formData.location_score}
+                      onChange={(e) => handleInputChange('location_score', e.target.value)}
+                      className="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer"
+                    />
+                    <div className="flex justify-between text-xs text-gray-400 mt-1">
+                      <span>Poor</span>
+                      <span className="text-white font-medium">{formData.location_score}/10</span>
+                      <span>Excellent</span>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  onClick={predictPrice}
+                  disabled={!model}
+                  className="w-full bg-gradient-to-r from-blue-500 to-purple-500 text-white py-4 rounded-xl font-semibold text-lg hover:shadow-lg transform hover:scale-105 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {model ? 'Predict House Price' : 'Train Model First'}
+                </button>
+
+                {predictionResult && (
+                  <div className="mt-6 p-6 bg-gradient-to-r from-green-500/20 to-blue-500/20 rounded-xl border border-green-500/30">
+                    <h3 className="text-lg font-semibold text-white mb-2">Predicted Price</h3>
+                    <p className="text-3xl font-bold text-green-300">
+                      ${predictionResult.toLocaleString()}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'train' && (
+              <div className="bg-black/20 backdrop-blur-lg rounded-2xl border border-white/10 p-8">
+                <div className="flex items-center space-x-3 mb-6">
+                  <Zap className="w-6 h-6 text-yellow-400" />
+                  <h2 className="text-2xl font-bold text-white">Model Training</h2>
+                </div>
+
+                <div className="mb-6">
+                  <p className="text-blue-200 mb-4">
+                    Train the neural network model with our housing dataset. The model uses features like size, bedrooms, bathrooms, age, and location score to predict house prices.
+                  </p>
+                  
+                  {isTraining && (
+                    <div className="mb-4">
+                      <div className="flex justify-between text-sm text-blue-200 mb-2">
+                        <span>Training Progress</span>
+                        <span>{Math.round(trainingProgress)}%</span>
+                      </div>
+                      <div className="w-full bg-gray-700 rounded-full h-2">
+                        <div 
+                          className="bg-gradient-to-r from-blue-500 to-purple-500 h-2 rounded-full transition-all duration-300"
+                          style={{ width: ${trainingProgress}% }}
+                        ></div>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    onClick={trainModel}
+                    disabled={isTraining}
+                    className="w-full bg-gradient-to-r from-yellow-500 to-orange-500 text-white py-4 rounded-xl font-semibold text-lg hover:shadow-lg transform hover:scale-105 transition-all duration-200 disabled:opacity-50"
+                  >
+                    {isTraining ? 'Training Model...' : 'Start Training'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="bg-white/5 rounded-xl p-4">
+                    <h4 className="text-white font-semibold mb-2">Dataset Size</h4>
+                    <p className="text-2xl font-bold text-blue-300">{housingData.length}</p>
+                    <p className="text-xs text-gray-400">training samples</p>
+                  </div>
+                  <div className="bg-white/5 rounded-xl p-4">
+                    <h4 className="text-white font-semibold mb-2">Model Status</h4>
+                    <p className="text-2xl font-bold text-green-300">
+                      {model ? 'Ready' : 'Not Trained'}
+                    </p>
+                    <p className="text-xs text-gray-400">current state</p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'analytics' && (
+              <div className="space-y-6">
+                <div className="bg-black/20 backdrop-blur-lg rounded-2xl border border-white/10 p-8">
+                  <h3 className="text-xl font-bold text-white mb-4">Price vs Size Distribution</h3>
+                  <ResponsiveContainer width="100%" height={300}>
+                    <ScatterChart data={chartData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+                      <XAxis dataKey="size" stroke="#9CA3AF" />
+                      <YAxis dataKey="price" stroke="#9CA3AF" />
+                      <Tooltip 
+                        contentStyle={{ 
+                          backgroundColor: '#1F2937', 
+                          border: '1px solid #374151',
+                          borderRadius: '8px',
+                          color: '#F9FAFB'
+                        }} 
+                      />
+                      <Scatter dataKey="price" fill="#3B82F6" />
+                    </ScatterChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="bg-black/20 backdrop-blur-lg rounded-2xl border border-white/10 p-8">
+                  <h3 className="text-xl font-bold text-white mb-4">Average Price by Bedrooms</h3>
+                  <ResponsiveContainer width="100%" height={300}>
+                    <BarChart data={[
+                      { bedrooms: 2, price: housingData.filter(h => h.bedrooms === 2).reduce((a, b) => a + b.price, 0) / housingData.filter(h => h.bedrooms === 2).length },
+                      { bedrooms: 3, price: housingData.filter(h => h.bedrooms === 3).reduce((a, b) => a + b.price, 0) / housingData.filter(h => h.bedrooms === 3).length },
+                      { bedrooms: 4, price: housingData.filter(h => h.bedrooms === 4).reduce((a, b) => a + b.price, 0) / housingData.filter(h => h.bedrooms === 4).length },
+                      { bedrooms: 5, price: housingData.filter(h => h.bedrooms === 5).reduce((a, b) => a + b.price, 0) / housingData.filter(h => h.bedrooms === 5).length },
+                    ]}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+                      <XAxis dataKey="bedrooms" stroke="#9CA3AF" />
+                      <YAxis stroke="#9CA3AF" />
+                      <Tooltip 
+                        contentStyle={{ 
+                          backgroundColor: '#1F2937', 
+                          border: '1px solid #374151',
+                          borderRadius: '8px',
+                          color: '#F9FAFB'
+                        }} 
+                      />
+                      <Bar dataKey="price" fill="#8B5CF6" />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'about' && (
+              <div className="bg-black/20 backdrop-blur-lg rounded-2xl border border-white/10 p-8">
+                <h2 className="text-2xl font-bold text-white mb-6">About This Application</h2>
+                
+                <div className="space-y-6">
+                  <div>
+                    <h3 className="text-lg font-semibold text-blue-300 mb-3">How It Works</h3>
+                    <p className="text-gray-300 leading-relaxed">
+                      This application uses a neural network built with TensorFlow.js to predict house prices based on key features. 
+                      The model is trained on a dataset containing house size, number of bedrooms and bathrooms, age, and location score.
+                    </p>
+                  </div>
+
+                  <div>
+                    <h3 className="text-lg font-semibold text-blue-300 mb-3">Model Architecture</h3>
+                    <ul className="text-gray-300 space-y-2">
+                      <li>• Input Layer: 5 features (size, bedrooms, bathrooms, age, location score)</li>
+                      <li>• Hidden Layer 1: 64 neurons with ReLU activation</li>
+                      <li>• Hidden Layer 2: 32 neurons with ReLU activation</li>
+                      <li>• Hidden Layer 3: 16 neurons with ReLU activation</li>
+                      <li>• Output Layer: 1 neuron for price prediction</li>
+                      <li>• Dropout layers for regularization</li>
+                    </ul>
+                  </div>
+
+                  <div>
+                    <h3 className="text-lg font-semibold text-blue-300 mb-3">Features</h3>
+                    <ul className="text-gray-300 space-y-2">
+                      <li>• Real-time price predictions</li>
+                      <li>• Interactive model training</li>
+                      <li>• Data visualization and analytics</li>
+                      <li>• Modern, responsive user interface</li>
+                      <li>• Client-side machine learning with TensorFlow.js</li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Sidebar */}
+          <div className="space-y-6">
+            <div className="bg-black/20 backdrop-blur-lg rounded-2xl border border-white/10 p-6">
+              <h3 className="text-lg font-semibold text-white mb-4">Quick Stats</h3>
+              <div className="space-y-4">
+                <div className="flex justify-between">
+                  <span className="text-gray-300">Dataset Size</span>
+                  <span className="text-white font-semibold">{housingData.length}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-gray-300">Price Range</span>
+                  <span className="text-white font-semibold">
+                    ${Math.min(...housingData.map(h => h.price)).toLocaleString()} - ${Math.max(...housingData.map(h => h.price)).toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-gray-300">Avg. Price</span>
+                  <span className="text-white font-semibold">
+                    ${Math.round(housingData.reduce((a, b) => a + b.price, 0) / housingData.length).toLocaleString()}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-black/20 backdrop-blur-lg rounded-2xl border border-white/10 p-6">
+              <h3 className="text-lg font-semibold text-white mb-4">Model Performance</h3>
+              {model ? (
+                <div className="text-center">
+                  <div className="text-3xl font-bold text-green-400 mb-2">
+                    {modelAccuracy ? (modelAccuracy * 100).toFixed(1) + '%' : 'N/A'}
+                  </div>
+                  <p className="text-gray-400">Training Accuracy</p>
+                </div>
+              ) : (
+                <p className="text-gray-400 text-center">Model not trained yet</p>
+              )}
+            </div>
+
+            <div className="bg-black/20 backdrop-blur-lg rounded-2xl border border-white/10 p-6">
+              <h3 className="text-lg font-semibold text-white mb-4">Sample Data</h3>
+              <div className="space-y-3 max-h-64 overflow-y-auto">
+                {housingData.slice(0, 3).map((house, index) => (
+                  <div key={index} className="bg-white/5 rounded-lg p-3">
+                    <div className="flex justify-between mb-1">
+                      <span className="text-sm text-gray-400">Size</span>
+                      <span className="text-sm text-white">{house.size} sq ft</span>
+                    </div>
+                    <div className="flex justify-between mb-1">
+                      <span className="text-sm text-gray-400">Bed/Bath</span>
+                      <span className="text-sm text-white">{house.bedrooms}/{house.bathrooms}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-sm text-gray-400">Price</span>
+                      <span className="text-sm text-green-300">${house.price.toLocaleString()}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default HousePricePrediction;
